@@ -85,6 +85,62 @@ juce::String slugFor(const juce::String& name)
 {
     return texture_set::slugFor(name);
 }
+
+// Material texture slots (`texture` of Texture Sample, `layers` of the layer samplers, a ';'-separated list). In the saved
+// material asset they hold `asset:<id>`, the stable identity every app resolves through the project's catalog; while editing,
+// Texture works in logical paths. These two helpers convert at the save and open boundary.
+constexpr const char* kAssetReferencePrefix = "asset:";
+
+void rewriteTextureSlots(ns::Graph& g, const std::function<std::string(const std::string&)>& convert)
+{
+    std::vector<ns::NodeId> ids;
+    for (const auto& [id, node] : g.Nodes())
+        ids.push_back(id);
+    for (const auto id : ids)
+    {
+        auto* node = g.FindNode(id);
+        if (node == nullptr)
+            continue;
+        for (const auto& pin : node->Inputs())
+        {
+            if (pin.name != "texture" && pin.name != "layers")
+                continue;
+            auto* editable = node->FindPin(pin.id);
+            auto* text = editable != nullptr ? std::get_if<std::string>(&editable->defaultValue) : nullptr;
+            if (text == nullptr || text->empty())
+                continue;
+            juce::StringArray parts;
+            parts.addTokens(juce::String(*text), ";", {});
+            for (auto& part : parts)
+                part = juce::String(convert(part.trim().toStdString()));
+            *text = parts.joinIntoString(";").toStdString();
+        }
+    }
+}
+
+// logical path -> asset:<id> for a registered image. Anything else is left as it is (the Engine reports it).
+std::string toAssetReference(const creation::assets::AssetCatalog& catalog, const std::string& value)
+{
+    if (value.rfind(kAssetReferencePrefix, 0) == 0)
+        return value;
+    for (const auto& asset : catalog.assets)
+        if (asset.kind == creation::assets::AssetKind::texture && asset.logicalPath == juce::String(value)
+            && asset.mediaType != "application/x-djehuti-texture-set+json")
+            return std::string(kAssetReferencePrefix) + asset.id.toStdString();
+    return value;
+}
+
+// asset:<id or version id> -> logical path, for Texture's own evaluation and thumbnails.
+std::string toLogicalPath(const creation::assets::AssetCatalog& catalog, const std::string& value)
+{
+    if (value.rfind(kAssetReferencePrefix, 0) != 0)
+        return value;
+    const auto id = juce::String(value.substr(std::string(kAssetReferencePrefix).size()));
+    const auto* asset = catalog.findByVersionId(id);
+    if (asset == nullptr)
+        asset = catalog.findById(id);
+    return asset != nullptr ? asset->logicalPath.toStdString() : value;
+}
 }
 
 //==============================================================================
@@ -1371,10 +1427,23 @@ void GraphWorkspace::writeGraph(const juce::String& name)
     status("Saved image graph " + name + ".");
 }
 
-// A material saves as a material asset - its graph as .frgraph text - the form other apps read.
+// A material saves as a material asset - its graph as .frgraph text - the form other apps read. Its image slots are saved as
+// asset:<id>, never as file paths, so the Engine (and any other app) resolves them through the catalog.
 void GraphWorkspace::writeMaterial(const juce::String& name)
 {
-    const auto text = juce::String(ns::SerializeGraph(graph));
+    juce::String text;
+    {
+        std::string copyError;
+        auto saved = ns::DeserializeGraph(ns::SerializeGraph(graph), copyError);
+        if (saved == nullptr)
+        {
+            status("Could not save the material: " + juce::String(copyError));
+            return;
+        }
+        const auto& catalog = projectSession->getManifest().assetCatalog;
+        rewriteTextureSlots(*saved, [&catalog](const std::string& value) { return toAssetReference(catalog, value); });
+        text = juce::String(ns::SerializeGraph(*saved));
+    }
     creation::assets::ProjectAssetService::ImportOptions options;
     options.kind = creation::assets::AssetKind::material;
     options.displayName = name;
@@ -1480,6 +1549,8 @@ void GraphWorkspace::openGraph()
                 return;
             }
             loaded->SetDiagramType(ce::material::kMaterialDiagram); // a material, whether or not the file says so
+            const auto& catalog = projectSession->getManifest().assetCatalog;
+            rewriteTextureSlots(*loaded, [&catalog](const std::string& value) { return toLogicalPath(catalog, value); });
             adoptGraph(std::move(*loaded), name);
             status("Opened material " + name + ".");
             return;
