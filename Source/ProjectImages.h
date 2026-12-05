@@ -16,11 +16,13 @@ public:
     // Forget what was read (another project was opened, or the project's images changed).
     void clear();
 
-    // The project's images, for an image slot and its picker.
+    // The project's images, for an image slot and its picker. Each entry's key is its asset reference.
     project_images::Source source();
 
-    juce::Image image(const juce::String& logicalPath);
-    juce::Image thumbnail(const juce::String& logicalPath);
+    // By asset reference (`asset:<id>`, AssetReferences.h) or, for graphs saved before references, by project path.
+    juce::Image image(const juce::String& referenceOrPath);
+    juce::Image thumbnail(const juce::String& referenceOrPath);
+    juce::String logicalPathOf(const juce::String& referenceOrPath) const;
 
     // Whether a project asset is an image this app can read.
     static bool isImageAsset(const creation::assets::AssetDescriptor& asset);

@@ -482,11 +482,11 @@ void ImageLabWorkspace::addImageLayer()
         juce::String name = path.fromLastOccurrenceOf("/", false, false).upToLastOccurrenceOf(".", false, false);
         if (images.list)
             for (const auto& entry : images.list())
-                if (entry.logicalPath == path)
+                if (entry.matches(path))
                     name = entry.displayName;
 
         auto layer = image_lab::layerFromImage(image, name);
-        layer.sourceAsset = path;
+        layer.sourceAsset = path; // the image's asset reference (asset:<id>)
         const bool first = document.getNumLayers() == 0;
         document.addLayer(std::move(layer));
         if (first)
