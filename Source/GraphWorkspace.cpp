@@ -1,4 +1,5 @@
 #include "GraphWorkspace.h"
+#include "AssetReferences.h"
 
 #include <TextureSet.h>
 #include <creation/assets/ProjectAssetService.h>
@@ -272,7 +273,8 @@ private:
         image_graph::ImagePtr image;
         auto* session = projectSession();
         juce::MemoryBlock bytes;
-        if (session != nullptr && session->isValid() && session->readEntry(path, bytes))
+        // An image input holds an asset reference (or, in a graph saved before references, a project path).
+        if (session != nullptr && session->isValid() && session->readEntry(asset_refs::logicalPathOf(session, path), bytes))
             image = image_graph::fromDisplayImage(juce::ImageFileFormat::loadFrom(bytes.getData(), bytes.getSize()));
         loaded[path] = image;
         return image;
@@ -1337,8 +1339,70 @@ void GraphWorkspace::adoptGraph(ns::Graph newGraph, const juce::String& name)
     requestEvaluation();
 }
 
-void GraphWorkspace::writeGraph(const juce::String& name)
+int GraphWorkspace::upgradeImageReferences()
 {
+    int upgraded = 0;
+    for (const auto& [id, node] : graph.Nodes())
+        for (const auto& pin : node->Inputs())
+        {
+            const auto* text = std::get_if<std::string>(&pin.defaultValue);
+            if (pin.type.dataType != ns::DataType::Texture || text == nullptr || text->empty())
+                continue;
+            const auto stored = juce::String(*text);
+            const auto upgradedValue = asset_refs::upgradeImageReference(projectSession, stored);
+            if (upgradedValue == stored)
+                continue;
+            if (auto* editable = graph.FindNode(id))
+                if (auto* target = editable->FindPin(pin.id))
+                {
+                    target->defaultValue = upgradedValue.toStdString();
+                    ++upgraded;
+                }
+        }
+    if (upgraded > 0)
+        thumbnails.clear();
+    return upgraded;
+}
+
+juce::StringArray GraphWorkspace::imageReferenceProblems() const
+{
+    juce::StringArray problems;
+    for (const auto& [id, node] : graph.Nodes())
+        for (const auto& pin : node->Inputs())
+        {
+            const auto* text = std::get_if<std::string>(&pin.defaultValue);
+            if (pin.type.dataType != ns::DataType::Texture || text == nullptr || text->empty())
+                continue;
+            const auto stored = juce::String(*text);
+            if (! asset_refs::isReference(stored))
+                problems.addIfNotAlreadyThere("Node " + juce::String(static_cast<int>(id)) + " " + juce::String(pin.name) + " names \"" + stored
+                                              + "\", a project path that is not a registered asset. Choose the image again in Properties.");
+            else if (asset_refs::find(projectSession, stored) == nullptr)
+                problems.addIfNotAlreadyThere("Node " + juce::String(static_cast<int>(id)) + " " + juce::String(pin.name) + " names " + stored
+                                              + ", which is not in this project's catalog.");
+        }
+    return problems;
+}
+
+juce::Array<creation::assets::AssetDependency> GraphWorkspace::imageDependencies() const
+{
+    juce::Array<creation::assets::AssetDependency> dependencies;
+    for (const auto& [id, node] : graph.Nodes())
+        for (const auto& pin : node->Inputs())
+            if (const auto* text = std::get_if<std::string>(&pin.defaultValue); pin.type.dataType == ns::DataType::Texture && text != nullptr)
+                if (const auto* asset = asset_refs::find(projectSession, juce::String(*text)))
+                {
+                    const creation::assets::AssetDependency dependency { asset->id, asset->versionId };
+                    if (! dependencies.contains(dependency))
+                        dependencies.add(dependency);
+                }
+    return dependencies;
+}
+
+bool GraphWorkspace::writeGraph(const juce::String& name, juce::String& error, creation::assets::AssetDescriptor* savedOut)
+{
+    // Images are stored as asset references (AssetReferences.h): a graph saved before references is upgraded here.
+    upgradeImageReferences();
     auto* doc = new juce::DynamicObject();
     doc->setProperty("format", documentFormat);
     doc->setProperty("version", 1);
@@ -1356,24 +1420,39 @@ void GraphWorkspace::writeGraph(const juce::String& name)
     options.sourceTool = "Image Graph";
     options.description = "Image Graph node graph.";
     options.tags = { "image-graph" };
+    options.dependencies = imageDependencies();
+    options.derivationKind = options.dependencies.isEmpty() ? creation::assets::AssetDerivationKind::root
+                                                            : creation::assets::AssetDerivationKind::referential;
 
     creation::assets::AssetDescriptor saved;
-    juce::String error;
     if (! creation::assets::ProjectAssetService::saveGeneratedAsset(*projectSession, juce::MemoryBlock(json.toRawUTF8(), json.getNumBytesAsUTF8()),
                                                                     options, saved, error)
         || ! projectSession->commit(error))
     {
         status("Could not save the image graph: " + error);
-        return;
+        return false;
     }
     graphName = name;
     edited = false;
+    if (savedOut != nullptr)
+        *savedOut = saved;
     status("Saved image graph " + name + ".");
+    return true;
 }
 
 // A material saves as a material asset - its graph as .frgraph text - the form other apps read.
-void GraphWorkspace::writeMaterial(const juce::String& name)
+bool GraphWorkspace::writeMaterial(const juce::String& name, juce::String& error, creation::assets::AssetDescriptor* savedOut)
 {
+    // Texture Sample names its image as `asset:<id>`, the form the Engine's material loader requires
+    // (Creation-Engine Source/Material/MaterialAssets.cpp). Paths from older graphs are upgraded; anything that still is
+    // not a registered asset stops the save, as it does in the Engine.
+    upgradeImageReferences();
+    if (const auto problems = imageReferenceProblems(); ! problems.isEmpty())
+    {
+        error = "The material names images that are not project assets, so it was not saved:\n" + problems.joinIntoString("\n");
+        status("Could not save the material: " + problems[0]);
+        return false;
+    }
     const auto text = juce::String(ns::SerializeGraph(graph));
     creation::assets::ProjectAssetService::ImportOptions options;
     options.kind = creation::assets::AssetKind::material;
@@ -1383,19 +1462,40 @@ void GraphWorkspace::writeMaterial(const juce::String& name)
     options.sourceApp = "Djehuti Texture";
     options.sourceTool = "Material Graph";
     options.description = "Material node graph.";
+    // The textures it uses, as the Engine records them, so an export carries them without being told.
+    options.dependencies = imageDependencies();
+    options.derivationKind = options.dependencies.isEmpty() ? creation::assets::AssetDerivationKind::root
+                                                            : creation::assets::AssetDerivationKind::referential;
 
     creation::assets::AssetDescriptor saved;
-    juce::String error;
     if (! creation::assets::ProjectAssetService::saveGeneratedAsset(*projectSession, juce::MemoryBlock(text.toRawUTF8(), text.getNumBytesAsUTF8()),
                                                                     options, saved, error)
         || ! projectSession->commit(error))
     {
         status("Could not save the material: " + error);
-        return;
+        return false;
     }
     graphName = name;
     edited = false;
+    if (savedOut != nullptr)
+        *savedOut = saved;
     status("Saved material " + name + ".");
+    return true;
+}
+
+bool GraphWorkspace::saveGraphNamed(const juce::String& name, juce::String& error, creation::assets::AssetDescriptor* saved)
+{
+    if (! hasProject())
+    {
+        error = "No project is open.";
+        return false;
+    }
+    if (name.trim().isEmpty())
+    {
+        error = "The graph has no name yet.";
+        return false;
+    }
+    return isMaterial() ? writeMaterial(name.trim(), error, saved) : writeGraph(name.trim(), error, saved);
 }
 
 void GraphWorkspace::saveGraph()
@@ -1407,10 +1507,11 @@ void GraphWorkspace::saveGraph()
     }
     if (graphName.isEmpty())
         saveGraphAs();
-    else if (isMaterial())
-        writeMaterial(graphName);
     else
-        writeGraph(graphName);
+    {
+        juce::String error;
+        saveGraphNamed(graphName, error);
+    }
 }
 
 void GraphWorkspace::saveGraphAs()
@@ -1429,10 +1530,8 @@ void GraphWorkspace::saveGraphAs()
         const auto name = prompt->getTextEditorContents("name").trim();
         if (result == 1 && name.isNotEmpty())
         {
-            if (isMaterial())
-                writeMaterial(name);
-            else
-                writeGraph(name);
+            juce::String error;
+            saveGraphNamed(name, error);
         }
     }), true);
 }
@@ -1448,56 +1547,17 @@ void GraphWorkspace::openGraph()
     graphs.noun = "graph";
     graphs.list = [this]() {
         juce::Array<project_images::Entry> entries;
-        for (const auto& asset : projectSession->getManifest().assetCatalog.assets)
-        {
-            if (asset.logicalPath.endsWith(".imggraph.json"))
-                entries.add({ asset.displayName + "  (image graph)", asset.logicalPath });
-            else if (asset.kind == creation::assets::AssetKind::material && asset.logicalPath.endsWith(".frgraph"))
-                entries.add({ asset.displayName + "  (material)", asset.logicalPath });
-        }
+        for (const auto& asset : projectGraphs())
+            entries.add({ asset.displayName + (asset.logicalPath.endsWith(".frgraph") ? "  (material)" : "  (image graph)"), asset.logicalPath });
         return entries;
     };
 
     juce::DialogWindow::LaunchOptions options;
     options.dialogTitle = "Open Graph";
     options.content.setOwned(new ProjectImagePicker(graphs, {}, [this](const juce::String& path) {
-        juce::MemoryBlock bytes;
-        if (path.isEmpty() || ! projectSession->readEntry(path, bytes))
-            return;
-        juce::String name;
-        for (const auto& asset : projectSession->getManifest().assetCatalog.assets)
-            if (asset.logicalPath == path)
-                name = asset.displayName;
-
-        if (path.endsWith(".frgraph"))
-        {
-            // A material asset: its graph as .frgraph text.
-            std::string parseError;
-            auto loaded = ns::DeserializeGraph(bytes.toString().toStdString(), parseError);
-            if (loaded == nullptr)
-            {
-                status("Could not read the material: " + juce::String(parseError));
-                return;
-            }
-            loaded->SetDiagramType(ce::material::kMaterialDiagram); // a material, whether or not the file says so
-            adoptGraph(std::move(*loaded), name);
-            status("Opened material " + name + ".");
-            return;
-        }
-        const auto doc = juce::JSON::parse(bytes.toString());
-        const auto loaded = image_graph::readGraphDocument(bytes.toString());
-        if (loaded.graph == nullptr)
-        {
-            status("Could not read the graph: " + loaded.error);
-            return;
-        }
-        std::string parseError;
-        auto editable = ns::DeserializeGraph(loaded.text, parseError); // graphs are not copied: read the text again
-        if (editable == nullptr)
-            return;
-        editable->SetDiagramType(image_graph::kImageDiagram);
-        adoptGraph(std::move(*editable), doc["name"].toString());
-        status("Opened image graph " + graphName + ".");
+        juce::String error;
+        if (path.isNotEmpty() && ! openGraphAt(path, error))
+            status(error);
     }));
     options.componentToCentreAround = graphView.getTopLevelComponent();
     options.dialogBackgroundColour = juce::Colour(0xff161a1f);
@@ -1505,6 +1565,81 @@ void GraphWorkspace::openGraph()
     options.useNativeTitleBar = true;
     options.resizable = true;
     options.launchAsync();
+}
+
+juce::Array<creation::assets::AssetDescriptor> GraphWorkspace::projectGraphs() const
+{
+    juce::Array<creation::assets::AssetDescriptor> found;
+    if (! hasProject())
+        return found;
+    for (const auto& asset : projectSession->getManifest().assetCatalog.assets)
+        if (asset.logicalPath.endsWith(".imggraph.json")
+            || (asset.kind == creation::assets::AssetKind::material && asset.logicalPath.endsWith(".frgraph")))
+            found.add(asset);
+    return found;
+}
+
+bool GraphWorkspace::openGraphAt(const juce::String& path, juce::String& error)
+{
+    juce::MemoryBlock bytes;
+    if (! hasProject())
+    {
+        error = "Open a project first.";
+        return false;
+    }
+    if (path.isEmpty() || ! projectSession->readEntry(path, bytes))
+    {
+        error = "Could not read " + path + " from the project.";
+        return false;
+    }
+    juce::String name;
+    for (const auto& asset : projectSession->getManifest().assetCatalog.assets)
+        if (asset.logicalPath == path)
+            name = asset.displayName;
+
+    if (path.endsWith(".frgraph"))
+    {
+        // A material asset: its graph as .frgraph text.
+        std::string parseError;
+        auto loaded = ns::DeserializeGraph(bytes.toString().toStdString(), parseError);
+        if (loaded == nullptr)
+        {
+            error = "Could not read the material: " + juce::String(parseError);
+            return false;
+        }
+        loaded->SetDiagramType(ce::material::kMaterialDiagram); // a material, whether or not the file says so
+        adoptGraph(std::move(*loaded), name);
+    }
+    else
+    {
+        const auto doc = juce::JSON::parse(bytes.toString());
+        const auto loaded = image_graph::readGraphDocument(bytes.toString());
+        if (loaded.graph == nullptr)
+        {
+            error = "Could not read the graph: " + loaded.error;
+            return false;
+        }
+        std::string parseError;
+        auto editable = ns::DeserializeGraph(loaded.text, parseError); // graphs are not copied: read the text again
+        if (editable == nullptr)
+        {
+            error = "Could not read the graph: " + juce::String(parseError);
+            return false;
+        }
+        editable->SetDiagramType(image_graph::kImageDiagram);
+        adoptGraph(std::move(*editable), doc["name"].toString());
+    }
+
+    // Graphs saved before asset references name images by path: point them at the assets now. Saving keeps it.
+    const int upgraded = upgradeImageReferences();
+    if (upgraded > 0)
+    {
+        edited = true;
+        requestEvaluation();
+    }
+    status("Opened " + juce::String(isMaterial() ? "material " : "image graph ") + graphName + "."
+           + (upgraded > 0 ? " " + juce::String(upgraded) + " image input(s) now name their project asset instead of a file path; save to keep this." : juce::String()));
+    return true;
 }
 
 bool GraphWorkspace::canSaveOutput() const noexcept
@@ -1584,7 +1719,7 @@ public:
         image_graph::Host host;
         host.loadImage = [this](const juce::String& path) -> image_graph::ImagePtr {
             juce::MemoryBlock bytes;
-            if (! project.readEntry(path, bytes))
+            if (! project.readEntry(asset_refs::logicalPathOf(&project, path), bytes))
                 return nullptr;
             return image_graph::fromDisplayImage(juce::ImageFileFormat::loadFrom(bytes.getData(), bytes.getSize()));
         };
@@ -1662,13 +1797,17 @@ private:
     juce::String error;
 };
 
-void GraphWorkspace::renderOutputs()
+void GraphWorkspace::renderOutputs(RenderDone whenDone)
 {
+    auto fail = [this, whenDone](const juce::String& message) {
+        status(message);
+        if (whenDone)
+            whenDone(message, {});
+    };
     if (! hasProject())
-    {
-        status("Open a project first.");
-        return;
-    }
+        return fail("Open a project first.");
+    if (isMaterial())
+        return fail("Render Outputs is for image graphs. A material is saved as a material asset (File > Save).");
 
     std::vector<std::pair<ns::NodeId, juce::String>> outputs;
     for (const auto& [id, node] : graph.Nodes())
@@ -1684,18 +1823,21 @@ void GraphWorkspace::renderOutputs()
         outputs.push_back({ id, name });
     }
     if (outputs.empty())
-    {
-        status("Add an Output node (Nodes > Output), wire an image into it and give it a name.");
-        return;
-    }
+        return fail("Add an Output node (Nodes > Output), wire an image into it and give it a name.");
+
+    // The image graph the outputs come from, if it is saved, and the images it reads: recorded as their dependencies.
+    if (upgradeImageReferences() > 0)
+        edited = true;
+    auto dependencies = imageDependencies();
+    if (graphName.isNotEmpty())
+        if (const auto* own = asset_refs::find(projectSession, ownGraphPath()))
+            dependencies.addIfNotAlreadyThere({ own->id, own->versionId });
 
     auto* job = new RenderJob(library, ns::SerializeGraph(graph), outputs, *projectSession, projectTypes(),
-                              [this](std::vector<RenderJob::Rendered> rendered, juce::String error) {
+                              [this, whenDone, fail, dependencies](std::vector<RenderJob::Rendered> rendered, juce::String error) {
         if (error.isNotEmpty())
-        {
-            status("Render Outputs: " + error);
-            return;
-        }
+            return fail("Render Outputs: " + error);
+        juce::Array<juce::var> savedAssets;
         for (const auto& r : rendered)
         {
             creation::assets::ProjectAssetService::ImportOptions options;
@@ -1707,21 +1849,26 @@ void GraphWorkspace::renderOutputs()
             options.sourceTool = "Image Graph";
             options.description = "Rendered from image graph " + (graphName.isNotEmpty() ? graphName : juce::String("(unsaved)")) + ".";
             options.tags = { "image-graph" };
+            options.dependencies = dependencies;
+            options.derivationKind = dependencies.isEmpty() ? creation::assets::AssetDerivationKind::root
+                                                            : creation::assets::AssetDerivationKind::referential;
             creation::assets::AssetDescriptor saved;
             juce::String saveError;
             if (! creation::assets::ProjectAssetService::saveGeneratedAsset(*projectSession, r.png, options, saved, saveError))
-            {
-                status("Could not save " + r.name + ": " + saveError);
-                return;
-            }
+                return fail("Could not save " + r.name + ": " + saveError);
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty("name", r.name);
+            entry->setProperty("asset", asset_refs::make(saved));
+            entry->setProperty("versionId", juce::String(saved.versionId));
+            entry->setProperty("path", juce::String(saved.logicalPath));
+            savedAssets.add(juce::var(entry));
         }
         juce::String commitError;
         if (! projectSession->commit(commitError))
-        {
-            status("Could not save the outputs: " + commitError);
-            return;
-        }
+            return fail("Could not save the outputs: " + commitError);
         status("Rendered " + juce::String(static_cast<int>(rendered.size())) + " output(s) into the project.");
+        if (whenDone)
+            whenDone({}, savedAssets);
     });
     job->launchThread();
 }

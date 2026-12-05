@@ -145,6 +145,11 @@ target_sources(CreationTextureApp PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/MainComponent.h
+    Source/AssetReferences.cpp
+    Source/AssetReferences.h
+    Source/AppAgentTools.cpp
+    Source/TextureSetAssets.cpp
+    Source/TextureSetAssets.h
     Source/ProjectImages.cpp
     Source/ProjectImages.h
     Source/ProjectImagePicker.cpp
