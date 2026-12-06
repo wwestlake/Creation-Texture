@@ -86,6 +86,7 @@ juce::String slugFor(const juce::String& name)
 {
     return texture_set::slugFor(name);
 }
+
 }
 
 //==============================================================================
@@ -1348,8 +1349,13 @@ int GraphWorkspace::upgradeImageReferences()
             const auto* text = std::get_if<std::string>(&pin.defaultValue);
             if (pin.type.dataType != ns::DataType::Texture || text == nullptr || text->empty())
                 continue;
+            // A layer sampler's `layers` slot holds a ';'-separated list; each image in it is upgraded on its own.
             const auto stored = juce::String(*text);
-            const auto upgradedValue = asset_refs::upgradeImageReference(projectSession, stored);
+            juce::StringArray parts;
+            parts.addTokens(stored, ";", {});
+            for (auto& part : parts)
+                part = asset_refs::upgradeImageReference(projectSession, part.trim());
+            const auto upgradedValue = parts.joinIntoString(";");
             if (upgradedValue == stored)
                 continue;
             if (auto* editable = graph.FindNode(id))
@@ -1373,13 +1379,20 @@ juce::StringArray GraphWorkspace::imageReferenceProblems() const
             const auto* text = std::get_if<std::string>(&pin.defaultValue);
             if (pin.type.dataType != ns::DataType::Texture || text == nullptr || text->empty())
                 continue;
-            const auto stored = juce::String(*text);
-            if (! asset_refs::isReference(stored))
-                problems.addIfNotAlreadyThere("Node " + juce::String(static_cast<int>(id)) + " " + juce::String(pin.name) + " names \"" + stored
-                                              + "\", a project path that is not a registered asset. Choose the image again in Properties.");
-            else if (asset_refs::find(projectSession, stored) == nullptr)
-                problems.addIfNotAlreadyThere("Node " + juce::String(static_cast<int>(id)) + " " + juce::String(pin.name) + " names " + stored
-                                              + ", which is not in this project's catalog.");
+            juce::StringArray parts;
+            parts.addTokens(juce::String(*text), ";", {});
+            for (auto stored : parts)
+            {
+                stored = stored.trim();
+                if (stored.isEmpty())
+                    continue;
+                if (! asset_refs::isReference(stored))
+                    problems.addIfNotAlreadyThere("Node " + juce::String(static_cast<int>(id)) + " " + juce::String(pin.name) + " names \"" + stored
+                                                  + "\", a project path that is not a registered asset. Choose the image again in Properties.");
+                else if (asset_refs::find(projectSession, stored) == nullptr)
+                    problems.addIfNotAlreadyThere("Node " + juce::String(static_cast<int>(id)) + " " + juce::String(pin.name) + " names " + stored
+                                                  + ", which is not in this project's catalog.");
+            }
         }
     return problems;
 }
@@ -1390,12 +1403,17 @@ juce::Array<creation::assets::AssetDependency> GraphWorkspace::imageDependencies
     for (const auto& [id, node] : graph.Nodes())
         for (const auto& pin : node->Inputs())
             if (const auto* text = std::get_if<std::string>(&pin.defaultValue); pin.type.dataType == ns::DataType::Texture && text != nullptr)
-                if (const auto* asset = asset_refs::find(projectSession, juce::String(*text)))
-                {
-                    const creation::assets::AssetDependency dependency { asset->id, asset->versionId };
-                    if (! dependencies.contains(dependency))
-                        dependencies.add(dependency);
-                }
+            {
+                juce::StringArray parts;   // a layer sampler lists several images, ';'-separated
+                parts.addTokens(juce::String(*text), ";", {});
+                for (const auto& part : parts)
+                    if (const auto* asset = asset_refs::find(projectSession, part.trim()))
+                    {
+                        const creation::assets::AssetDependency dependency { asset->id, asset->versionId };
+                        if (! dependencies.contains(dependency))
+                            dependencies.add(dependency);
+                    }
+            }
     return dependencies;
 }
 
