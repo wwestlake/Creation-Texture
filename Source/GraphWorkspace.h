@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <creation/assets/ProjectSession.h>
+#include <creation/assets/ProjectAssetService.h>
 #include <creation/node_editor_ui/NodeGraphComponent.h>
 #include <creation/node_editor_ui/NodePalette.h>
 #include <creation/node_editor_ui/SymbolsPanel.h>
@@ -59,8 +60,16 @@ public:
     void saveGraph();
     void saveGraphAs();
     void saveOutputAsImage();
-    // Computes every Output node at full size and saves each as a project image named by the node.
-    void renderOutputs();
+    // Computes every Output node at full size and saves each as a project texture asset named by the node. whenDone, if
+    // given, receives an error (empty on success) and the saved assets ({name, asset, versionId, path}).
+    using RenderDone = std::function<void(const juce::String& error, const juce::Array<juce::var>& saved)>;
+    void renderOutputs(RenderDone whenDone = {});
+    // Without dialogs, for the Virtual Engineer: open a saved graph by its project path, save under a name.
+    bool openGraphAt(const juce::String& logicalPath, juce::String& error);
+    bool saveGraphNamed(const juce::String& name, juce::String& error, creation::assets::AssetDescriptor* saved = nullptr);
+    // The project's saved image graphs and materials.
+    juce::Array<creation::assets::AssetDescriptor> projectGraphs() const;
+    const juce::String& getGraphName() const noexcept { return graphName; }
     bool hasProject() const noexcept { return projectSession != nullptr && projectSession->isValid(); }
     bool canSaveOutput() const noexcept;
     juce::String getTitle() const;
@@ -93,8 +102,13 @@ private:
     image_graph::Host::LoadedGraph readProjectGraph(const juce::String& path) const;
     void syncGraphNodes();
     juce::String ownGraphPath() const;
-    void writeGraph(const juce::String& name);
-    void writeMaterial(const juce::String& name);
+    bool writeGraph(const juce::String& name, juce::String& error, creation::assets::AssetDescriptor* saved = nullptr);
+    bool writeMaterial(const juce::String& name, juce::String& error, creation::assets::AssetDescriptor* saved = nullptr);
+    // Image inputs name assets as `asset:<id>` (AssetReferences.h). These upgrade project paths from older graphs to
+    // references (returning how many changed), list the inputs that name no asset, and give the assets the graph uses.
+    int upgradeImageReferences();
+    juce::StringArray imageReferenceProblems() const;
+    juce::Array<creation::assets::AssetDependency> imageDependencies() const;
     // Starts editing a graph (new or opened): its type sets the node list, Variables types and preview.
     void adoptGraph(ce::node_system::Graph newGraph, const juce::String& name);
     void compileMaterial();

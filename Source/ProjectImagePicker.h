@@ -12,17 +12,28 @@ struct Entry
 {
     juce::String displayName;
     juce::String logicalPath;
+    // How a choice of this entry is stored: `asset:<id>` for a registered asset (AssetReferences.h). Empty for lists of
+    // Texture's own documents (graphs, texture sets), which are chosen by path.
+    juce::String reference;
+
+    // What a choice of this entry hands back, and what the source's thumbnail/image take.
+    juce::String key() const { return reference.isNotEmpty() ? reference : logicalPath; }
+    // Whether a stored value names this entry: its reference, or (for graphs saved before references) its path.
+    bool matches(const juce::String& stored) const
+    {
+        return stored.isNotEmpty() && (stored == reference || stored == logicalPath);
+    }
 };
 
 struct Source
 {
     std::function<juce::Array<Entry>()> list;
-    // A small preview for one image; the caller caches. Invalid if the image cannot be read.
-    std::function<juce::Image(const juce::String& logicalPath)> thumbnail;
+    // A small preview for one image, by an entry's key(); the caller caches. Invalid if the image cannot be read.
+    std::function<juce::Image(const juce::String& key)> thumbnail;
     // What the list holds, for the dialog's wording ("image", "texture set").
     juce::String noun { "image" };
     // The full image, for the dialog's larger preview.
-    std::function<juce::Image(const juce::String& logicalPath)> image;
+    std::function<juce::Image(const juce::String& key)> image;
 };
 }
 
@@ -30,9 +41,10 @@ class ProjectImagePicker final : public juce::Component,
                                  private juce::ListBoxModel
 {
 public:
-    // onImageChosen receives the chosen logical path, or an empty string when the image is cleared.
+    // onImageChosen receives the chosen entry's key() (an asset reference for images), or an empty string when the
+    // image is cleared. currentValue is the stored value: a key, or a project path saved before references.
     ProjectImagePicker(project_images::Source source,
-                       const juce::String& currentLogicalPath,
+                       const juce::String& currentValue,
                        std::function<void(const juce::String&)> onImageChosen);
 
     void paint(juce::Graphics& g) override;
@@ -77,7 +89,7 @@ class ProjectImageSlot final : public juce::Component,
 {
 public:
     ProjectImageSlot(project_images::Source source,
-                     const juce::String& currentLogicalPath,
+                     const juce::String& currentValue,
                      std::function<void(const juce::String&)> onImageChosen);
 
     static constexpr int preferredHeight = 64;
@@ -89,6 +101,7 @@ private:
     project_images::Source images;
     juce::String current;
     juce::String currentName;
+    juce::String currentPath; // the project path behind current, for its format
     std::function<void(const juce::String&)> onChosen;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProjectImageSlot)

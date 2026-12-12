@@ -4,6 +4,8 @@
 // it leaves is one the user could have made.
 
 #include "GraphWorkspace.h"
+#include "AssetReferences.h"
+#include "ProjectImages.h"
 
 #include <creation/material/material_compiler.h>
 #include <node_system/frgraph_serialization.h>
@@ -437,7 +439,8 @@ void GraphWorkspace::registerAgentTools(agent::VirtualEngineer& engineer)
         });
 
     add({ "texture.graph.set_input", "Set an input's value",
-          "Sets the value of an input that is not wired: a number, a whole number, true/false, text, an image's project path, "
+          "Sets the value of an input that is not wired: a number, a whole number, true/false, text, an image as its asset "
+          "reference (\"asset:<id>\", from texture.images.list), "
           "a colour as [r, g, b] from 0 to 1, a vector as [x, y, z], or an enum choice by name. Returns the node.",
           schema(R"({"type":"object","properties":{"node":{"type":"integer"},"pin":{"type":["string","integer"]},
                     "value":{"type":["number","integer","boolean","string","array"]}},
@@ -498,8 +501,22 @@ void GraphWorkspace::registerAgentTools(agent::VirtualEngineer& engineer)
             else if (std::holds_alternative<std::string>(pin->defaultValue))
             {
                 if (! value.isString())
-                    return done(wrong(pin->type.dataType == ns::DataType::Texture ? "an image's project path" : "text"));
-                pin->defaultValue = value.toString().toStdString();
+                    return done(wrong(pin->type.dataType == ns::DataType::Texture ? "an image's asset reference, \"asset:<id>\"" : "text"));
+                auto text = value.toString();
+                if (pin->type.dataType == ns::DataType::Texture && text.isNotEmpty())
+                {
+                    // Images are named by asset (AssetReferences.h); a project path is accepted if it is a registered asset.
+                    text = asset_refs::upgradeImageReference(projectSession, text);
+                    const auto* asset = asset_refs::find(projectSession, text);
+                    if (! asset_refs::isReference(text) || asset == nullptr)
+                        return done(agent::ToolResult::failure("unknown_image", "\"" + value.toString() + "\" is not an image asset in this project.",
+                                                               "Call texture.images.list and use an entry's \"asset\" value."));
+                    if (! ProjectImages::isImageAsset(*asset))
+                        return done(agent::ToolResult::failure("not_an_image", juce::String(asset->displayName) + " is not an image this node can read.",
+                                                               "Call texture.images.list for the images it accepts."));
+                    thumbnails.erase(node->Id());
+                }
+                pin->defaultValue = text.toStdString();
             }
             else if (std::holds_alternative<ns::Vec3Default>(pin->defaultValue))
             {
@@ -563,6 +580,143 @@ void GraphWorkspace::registerAgentTools(agent::VirtualEngineer& engineer)
                 body->setProperty("errors", juce::var(failing));
                 body->setProperty("nodes", static_cast<int>(graph.Nodes().size()));
                 done(agent::ToolResult::success(juce::var(body)));
+            });
+        });
+
+    // --- Documents: the images a graph can use, and opening, starting, saving and rendering graphs. -----------------
+
+    add({ "texture.images.list", "List the project's images",
+          "The images in the open project that an image input (Texture Sample's texture, Load Image's image) accepts: name, "
+          "asset reference (\"asset:<id>\", the value to give texture.graph.set_input), project path and size. Give `search` "
+          "to narrow by name.",
+          schema(R"({"type":"object","properties":{"search":{"type":"string","maxLength":60}},"additionalProperties":false})"),
+          agent::Effect::read },
+        [this](const juce::var& args, Done done) {
+            if (! hasProject())
+                return done(agent::ToolResult::failure("no_project", "No project is open.", "Call texture.project.open first."));
+            const auto search = args.getProperty("search", {}).toString().trim();
+            juce::Array<juce::var> list;
+            for (const auto& asset : projectSession->getManifest().assetCatalog.assets)
+            {
+                if (! ProjectImages::isImageAsset(asset))
+                    continue;
+                if (search.isNotEmpty() && ! asset.displayName.containsIgnoreCase(search) && ! asset.logicalPath.containsIgnoreCase(search))
+                    continue;
+                if (list.size() >= 200)
+                    break;
+                auto* entry = new juce::DynamicObject();
+                entry->setProperty("name", asset.displayName);
+                entry->setProperty("asset", asset_refs::make(asset));
+                entry->setProperty("path", asset.logicalPath);
+                entry->setProperty("category", asset.category);
+                list.add(juce::var(entry));
+            }
+            auto* body = new juce::DynamicObject();
+            body->setProperty("images", juce::var(list));
+            done(agent::ToolResult::success(juce::var(body)));
+        });
+
+    add({ "texture.graph.list", "List saved graphs",
+          "The image graphs and materials saved in the open project: name, kind, project path. Open one with texture.graph.open.",
+          schema(R"({"type":"object","properties":{},"additionalProperties":false})"), agent::Effect::read },
+        [this](const juce::var&, Done done) {
+            if (! hasProject())
+                return done(agent::ToolResult::failure("no_project", "No project is open.", "Call texture.project.open first."));
+            juce::Array<juce::var> list;
+            for (const auto& asset : projectGraphs())
+            {
+                auto* entry = new juce::DynamicObject();
+                entry->setProperty("name", asset.displayName);
+                entry->setProperty("kind", asset.logicalPath.endsWith(".frgraph") ? "material" : "image");
+                entry->setProperty("path", asset.logicalPath);
+                entry->setProperty("asset", asset_refs::make(asset));
+                list.add(juce::var(entry));
+            }
+            auto* body = new juce::DynamicObject();
+            body->setProperty("graphs", juce::var(list));
+            body->setProperty("open", graphName);
+            done(agent::ToolResult::success(juce::var(body)));
+        });
+
+    add({ "texture.graph.open", "Open a saved graph",
+          "Opens a saved image graph or material from texture.graph.list, by its name, path or asset reference, in place of the "
+          "open graph. Refused if the open graph has unsaved changes (save it with texture.graph.save first).",
+          schema(R"({"type":"object","properties":{"graph":{"type":"string","maxLength":400}},"required":["graph"],"additionalProperties":false})"),
+          agent::Effect::write },
+        [this](const juce::var& args, Done done) {
+            if (! hasProject())
+                return done(agent::ToolResult::failure("no_project", "No project is open.", "Call texture.project.open first."));
+            if (edited)
+                return done(agent::ToolResult::failure("unsaved_changes", "The open graph has changes that are not saved.",
+                                                       "Save it with texture.graph.save, or ask the user whether to discard them."));
+            const auto wanted = args.getProperty("graph", {}).toString().trim();
+            juce::String path;
+            for (const auto& asset : projectGraphs())
+                if (asset.logicalPath == wanted || asset_refs::make(asset) == wanted || asset.displayName.equalsIgnoreCase(wanted)
+                    || (asset_refs::isReference(wanted) && asset_refs::find(projectSession, wanted) != nullptr
+                        && asset_refs::find(projectSession, wanted)->id == asset.id))
+                    path = asset.logicalPath;
+            if (path.isEmpty())
+                return done(agent::ToolResult::failure("unknown_graph", "There is no saved graph \"" + wanted + "\".", "Call texture.graph.list."));
+            juce::String error;
+            if (! openGraphAt(path, error))
+                return done(agent::ToolResult::failure("not_opened", error));
+            done(agent::ToolResult::success(graphStateForAgent(), { "opened " + graphName }));
+        });
+
+    add({ "texture.graph.new", "Start a new graph",
+          "Starts a new, empty graph of a kind: \"image\" (an image graph) or \"material\". Refused if the open graph has "
+          "unsaved changes.",
+          schema(R"({"type":"object","properties":{"kind":{"type":"string","enum":["image","material"]}},"required":["kind"],"additionalProperties":false})"),
+          agent::Effect::write },
+        [this](const juce::var& args, Done done) {
+            if (edited)
+                return done(agent::ToolResult::failure("unsaved_changes", "The open graph has changes that are not saved.",
+                                                       "Save it with texture.graph.save, or ask the user whether to discard them."));
+            const bool material = args.getProperty("kind", {}).toString() == "material";
+            if (material)
+                newGraph(ce::material::kMaterialDiagram);
+            else
+                newGraph(image_graph::kImageDiagram);
+            done(agent::ToolResult::success(graphStateForAgent(), { juce::String("started a new ") + (material ? "material" : "image graph") }));
+        });
+
+    add({ "texture.graph.save", "Save the graph",
+          "Saves the open graph into the project: an image graph as an image graph document, a material as a material asset. "
+          "Give `name` to save under that name (required the first time); without it the graph is saved under its own name. "
+          "Saving under the name of an existing graph makes a new revision of it. Image inputs are saved as asset references.",
+          schema(R"({"type":"object","properties":{"name":{"type":"string","maxLength":64}},"additionalProperties":false})"),
+          agent::Effect::write },
+        [this](const juce::var& args, Done done) {
+            const auto name = args.getProperty("name", {}).toString().trim();
+            const auto target = name.isNotEmpty() ? name : graphName;
+            if (target.isEmpty())
+                return done(agent::ToolResult::failure("no_name", "The graph has never been saved, so it needs a name.", "Give `name`."));
+            juce::String error;
+            creation::assets::AssetDescriptor saved;
+            if (! saveGraphNamed(target, error, &saved))
+                return done(agent::ToolResult::failure("not_saved", error));
+            auto* body = new juce::DynamicObject();
+            body->setProperty("name", graphName);
+            body->setProperty("kind", isMaterial() ? "material" : "image");
+            body->setProperty("asset", asset_refs::make(saved));
+            body->setProperty("versionId", juce::String(saved.versionId));
+            body->setProperty("path", juce::String(saved.logicalPath));
+            done(agent::ToolResult::success(juce::var(body), { "saved " + graphName }));
+        });
+
+    add({ "texture.graph.render", "Render the outputs",
+          "For an image graph: computes every Output node at full size and saves each into the project as a PNG texture asset "
+          "named by the node (an existing one of that name gets a new revision). Returns the saved assets with their asset "
+          "references, which the Engine's Materials panel and material graphs use.",
+          schema(R"({"type":"object","properties":{},"additionalProperties":false})"), agent::Effect::write },
+        [this](const juce::var&, Done done) {
+            renderOutputs([done](const juce::String& error, const juce::Array<juce::var>& saved) {
+                if (error.isNotEmpty())
+                    return done(agent::ToolResult::failure("not_rendered", error));
+                auto* body = new juce::DynamicObject();
+                body->setProperty("saved", juce::var(saved));
+                done(agent::ToolResult::success(juce::var(body), { "rendered " + juce::String(saved.size()) + " output(s) into the project" }));
             });
         });
 }

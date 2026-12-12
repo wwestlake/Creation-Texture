@@ -29,8 +29,17 @@ public:
     void menuItemSelected(int menuItemID, int topLevelMenuIndex) override;
 
 private:
+    // Opens a project in place of the open one. keepConversation: the Virtual Engineer asked for it, so its conversation
+    // (the request in progress) is kept.
+    bool openProject(const juce::String& projectId, juce::String& error, bool keepConversation = false);
     void openProject(const juce::String& projectId);
+    // At launch: the project named on the command line (--project <id>) if there is one, otherwise the most recently
+    // modified project. A named project that cannot be opened is reported, and no other project is opened in its place.
+    void openStartupProject();
+    static juce::String requestedProjectId();
     bool ensureProjectSessionActive(juce::String& errorMessage);
+    // The Virtual Engineer's app-level tools (AppAgentTools.cpp): list, open and describe projects.
+    void registerAppAgentTools();
 
     void confirmDiscardingEdits(std::function<void()> proceed);
     void refreshTitle();

@@ -4,6 +4,8 @@
 #include <TextureSet.h>
 #include <creation/assets/ProjectAssetService.h>
 #include <creation/assets/ProjectManifest.h>
+#include "AssetReferences.h"
+#include "TextureSetAssets.h"
 
 #include <map>
 
@@ -604,11 +606,11 @@ void SurfaceMapWorkspace::setSource(const juce::String& logicalPath)
     }
     if (images.list)
         for (const auto& entry : images.list())
-            if (entry.logicalPath == logicalPath)
+            if (entry.matches(logicalPath))
                 sourceName = entry.displayName;
     sourceRef = currentSourceRef(logicalPath);
     if (sourceName.isEmpty())
-        sourceName = logicalPath.fromLastOccurrenceOf("/", false, false).upToLastOccurrenceOf(".", false, false);
+        sourceName = sourceRef.path.fromLastOccurrenceOf("/", false, false).upToLastOccurrenceOf(".", false, false);
 
     const auto layer = image_lab::layerFromImage(limitSize(sourceImage, previewLimit), sourceName);
     previewPixels = layer.pixels;
@@ -682,21 +684,35 @@ void SurfaceMapWorkspace::saveSurfaceMap()
                 return;
             }
 
-            // The maps were written by the job; now the manifest - the asset itself - so it never points at missing files.
+            // Each map becomes a texture asset of its own, so the Engine (and any tool) picks it by asset id; then the
+            // manifest, which names those assets, is saved as a document - not as a texture, because it is not an image.
+            juce::MemoryBlock manifestBytes;
+            juce::Array<creation::assets::AssetDependency> dependencies;
+            juce::String saveError;
+            if (! texture_set_assets::publishMaps(*projectSession, pack, name, manifestBytes, dependencies, saveError))
+            {
+                status("Could not save the texture set's maps: " + saveError);
+                return;
+            }
+            if (sourceRef.assetId.isNotEmpty())
+                dependencies.addIfNotAlreadyThere({ sourceRef.assetId, sourceRef.versionId });
+
             creation::assets::ProjectAssetService::ImportOptions options;
-            options.kind = creation::assets::AssetKind::texture;
+            options.kind = creation::assets::AssetKind::metadata;
             options.displayName = name;
             options.logicalPath = pack.manifest.logicalPath;
             options.mediaType = "application/x-djehuti-texture-set+json";
             options.category = "texture-set";
             options.sourceApp = "Djehuti Texture";
             options.sourceTool = "Surface Map";
-            options.description = "Texture set: base colour, normal, height (16-bit), occlusion, roughness, packed ORM.";
+            options.description = "Texture set: base colour, normal, height (16-bit), occlusion, roughness, packed ORM. "
+                                  "Each map is also a texture asset named in the manifest.";
             options.tags = { "texture-set", "surface-map" };
+            options.dependencies = dependencies;
+            options.derivationKind = creation::assets::AssetDerivationKind::referential;
 
             creation::assets::AssetDescriptor saved;
-            juce::String saveError;
-            if (! creation::assets::ProjectAssetService::saveGeneratedAsset(*projectSession, pack.manifest.bytes, options, saved, saveError)
+            if (! creation::assets::ProjectAssetService::saveGeneratedAsset(*projectSession, manifestBytes, options, saved, saveError)
                 || ! projectSession->commit(saveError))
             {
                 status("Could not save the texture set: " + saveError);
@@ -764,7 +780,8 @@ void SurfaceMapWorkspace::openSurfaceMap()
 
         settings = surface_maps::Settings::fromVar(manifest["settings"]);
         const auto recorded = texture_set::SourceRef::fromVar(manifest["source"]);
-        setSource(recorded.path);                            // recomputes the maps with the saved settings
+        // By the source's asset id where the set recorded one (it survives a rename), else by its path.
+        setSource(recorded.assetId.isNotEmpty() ? juce::String(asset_refs::prefix) + recorded.assetId : recorded.path); // recomputes the maps
         openSetName = manifest["name"].toString();          // after setSource, which starts a new set on a new image
         settingsPanel->rebuild();
 
@@ -794,17 +811,16 @@ void SurfaceMapWorkspace::newSurfaceMap()
     status("New surface map - choose a source image in Settings.");
 }
 
-texture_set::SourceRef SurfaceMapWorkspace::currentSourceRef(const juce::String& logicalPath) const
+texture_set::SourceRef SurfaceMapWorkspace::currentSourceRef(const juce::String& referenceOrPath) const
 {
     texture_set::SourceRef ref;
-    ref.path = logicalPath;
-    if (projectSession != nullptr && projectSession->isValid())
-        for (const auto& asset : projectSession->getManifest().assetCatalog.assets)
-            if (asset.logicalPath == logicalPath)
-            {
-                ref.assetId = asset.id;
-                ref.versionId = asset.versionId;
-                ref.version = asset.version;
-            }
+    ref.path = asset_refs::logicalPathOf(projectSession, referenceOrPath);
+    if (const auto* asset = asset_refs::find(projectSession, referenceOrPath))
+    {
+        ref.path = asset->logicalPath;
+        ref.assetId = asset->id;
+        ref.versionId = asset->versionId;
+        ref.version = asset->version;
+    }
     return ref;
 }
