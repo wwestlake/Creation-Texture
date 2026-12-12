@@ -16,7 +16,10 @@ inline constexpr const char* prefix = "asset:";
 
 bool isReference(const juce::String& text);
 
-// `asset:<id>`. The stable asset id, not one version's id: a Texture graph is a recipe that follows its inputs when they
+// `asset:asset:<id>`: the form written before the single-prefix rule (Engine Step 9). It names nothing.
+bool isDoublePrefixed(const juce::String& text);
+
+// `asset:<id>`, or the id itself when it already starts with "asset:" (every Suite catalog id). The stable asset id, not one version's id: a Texture graph is a recipe that follows its inputs when they
 // are updated. The Engine resolves either (findByVersionId, then findById).
 juce::String make(const creation::assets::AssetDescriptor& asset);
 
@@ -27,8 +30,8 @@ const creation::assets::AssetDescriptor* find(const creation::assets::ProjectSes
 // that was written without being registered); a reference that names no asset gives an empty string.
 juce::String logicalPathOf(const creation::assets::ProjectSession* session, const juce::String& referenceOrPath);
 
-// A legacy path's reference, if the path is a registered asset; otherwise the text unchanged. References are returned
-// as they are.
+// A legacy path's reference, if the path is a registered asset; a doubled `asset:asset:<id>` loses its first prefix;
+// otherwise the text unchanged.
 juce::String upgradeImageReference(const creation::assets::ProjectSession* session, const juce::String& referenceOrPath);
 
 // A short human name for a reference, for messages: the asset's display name, else the text.
