@@ -126,8 +126,7 @@ MainComponent::MainComponent()
         refreshTitle();
     };
 
-    juce::String error;
-    ensureProjectSessionActive(error);
+    openStartupProject();
     graphEditor.projectOpened();
     refreshTitle();
 
@@ -135,6 +134,7 @@ MainComponent::MainComponent()
     // shows the graph, its types and its errors.
     engineer.appContext = [this](const juce::String&) { return graphEditor.describeForAgent(); };
     graphEditor.registerAgentTools(engineer);
+    registerAppAgentTools();
     agentApi.addAppEndpoint("graph", "The open graph: its nodes, their errors, and its exact saved text (frgraph)",
                             [this] { return graphEditor.graphForAgent(); });
     agentApi.addAppEndpoint("types", "The enums and structs in scope: the graph's own, the project's, built-in",
@@ -167,18 +167,62 @@ MainComponent::~MainComponent()
 void MainComponent::openProject(const juce::String& projectId)
 {
     juce::String error;
-    creation::suite::SuiteSettingsStore store;
-    if (!creation::assets::ProjectWorkspaceService::openProject(store.load(error), projectId, projectSession, error))
-    {
+    if (! openProject(projectId, error))
         headerBar.setStatusText("Failed to open project: " + error);
-        return;
-    }
-    
+}
+
+bool MainComponent::openProject(const juce::String& projectId, juce::String& error, bool keepConversation)
+{
+    creation::suite::SuiteSettingsStore store;
+    const auto settings = store.load(error);
+    if (error.isNotEmpty())
+        return false;
+    if (!creation::assets::ProjectWorkspaceService::openProject(settings, projectId, projectSession, error))
+        return false;
+
     projectImages.clear();
     graphEditor.projectOpened();
     graphEditor.newGraph(image_graph::kImageDiagram);
-    projectChangedForEngineer();
+    if (keepConversation)
+    {
+        engineer.setProjectId(projectSession.getManifest().projectId);
+        cardsPanel.refresh();
+    }
+    else
+        projectChangedForEngineer();
     refreshTitle();
+    return true;
+}
+
+juce::String MainComponent::requestedProjectId()
+{
+    const auto arguments = juce::JUCEApplication::getCommandLineParameterArray();
+    for (int i = 0; i < arguments.size(); ++i)
+    {
+        const auto argument = arguments[i].unquoted();
+        if (argument == "--project" && i + 1 < arguments.size())
+            return arguments[i + 1].unquoted().trim();
+        if (argument.startsWith("--project="))
+            return argument.fromFirstOccurrenceOf("=", false, false).unquoted().trim();
+    }
+    return {};
+}
+
+void MainComponent::openStartupProject()
+{
+    juce::String error;
+    const auto requested = requestedProjectId();
+    if (requested.isEmpty())
+    {
+        ensureProjectSessionActive(error);
+        return;
+    }
+    creation::suite::SuiteSettingsStore store;
+    const auto settings = store.load(error);
+    if (error.isEmpty() && creation::assets::ProjectWorkspaceService::openProject(settings, requested, projectSession, error))
+        return;
+    headerBar.setStatusText("Could not open the project named at launch (" + requested + "): " + error
+                            + ". No other project was opened.");
 }
 
 void MainComponent::paint(juce::Graphics& g)

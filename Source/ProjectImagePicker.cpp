@@ -23,10 +23,10 @@ void drawThumbnail(juce::Graphics& g, const juce::Image& image, juce::Rectangle<
 }
 
 ProjectImagePicker::ProjectImagePicker(project_images::Source source,
-                                       const juce::String& currentLogicalPath,
+                                       const juce::String& currentValue,
                                        std::function<void(const juce::String&)> onImageChosen)
     : images(std::move(source)),
-      current(currentLogicalPath),
+      current(currentValue),
       onChosen(std::move(onImageChosen))
 {
     all = images.list ? images.list() : juce::Array<project_images::Entry>();
@@ -79,7 +79,7 @@ void ProjectImagePicker::applyFilter()
     // Keep the highlighted image highlighted if it still matches the filter.
     list.deselectAllRows();
     for (int i = 0; i < shown.size(); ++i)
-        if (shown.getReference(i).logicalPath == keep)
+        if (shown.getReference(i).matches(keep))
             list.selectRow(i);
     selectedRowsChanged(list.getSelectedRow());
     list.repaint();
@@ -88,7 +88,7 @@ void ProjectImagePicker::applyFilter()
 juce::String ProjectImagePicker::highlightedPath() const
 {
     const int row = list.getSelectedRow();
-    return juce::isPositiveAndBelow(row, shown.size()) ? shown.getReference(row).logicalPath : juce::String();
+    return juce::isPositiveAndBelow(row, shown.size()) ? shown.getReference(row).key() : juce::String();
 }
 
 void ProjectImagePicker::finish(bool apply, const juce::String& path)
@@ -174,7 +174,7 @@ void ProjectImagePicker::paintListBoxItem(int row, juce::Graphics& g, int width,
         g.fillAll(juce::Colour(0xff2f5d8a));
 
     // Only rows being drawn ask for a thumbnail, so hundreds of images do not all load when the dialog opens.
-    const auto thumbnail = images.thumbnail ? images.thumbnail(entry.logicalPath) : juce::Image();
+    const auto thumbnail = images.thumbnail ? images.thumbnail(entry.key()) : juce::Image();
     drawThumbnail(g, thumbnail, area.removeFromLeft(height).reduced(5));
 
     auto text = area.reduced(8, 5);
@@ -183,7 +183,7 @@ void ProjectImagePicker::paintListBoxItem(int row, juce::Graphics& g, int width,
     g.drawText(entry.displayName, text.removeFromTop(text.getHeight() / 2), juce::Justification::bottomLeft, true);
     g.setColour(juce::Colours::lightgrey);
     g.setFont(juce::FontOptions(12.0f));
-    g.drawText(formatOf(entry.logicalPath) + (entry.logicalPath == current ? "  (current)" : ""),
+    g.drawText(formatOf(entry.logicalPath) + (entry.matches(current) ? "  (current)" : ""),
                text, juce::Justification::topLeft, true);
 }
 
@@ -200,7 +200,7 @@ void ProjectImagePicker::selectedRowsChanged(int)
         const auto& entry = shown.getReference(list.getSelectedRow());
         previewImage = images.image ? images.image(path) : juce::Image();
         previewName = entry.displayName;
-        previewDetails = formatOf(path);
+        previewDetails = formatOf(entry.logicalPath);
         if (previewImage.isValid())
             previewDetails << "  " << previewImage.getWidth() << " x " << previewImage.getHeight();
         else
@@ -212,7 +212,7 @@ void ProjectImagePicker::selectedRowsChanged(int)
 void ProjectImagePicker::listBoxItemDoubleClicked(int row, const juce::MouseEvent&)
 {
     if (juce::isPositiveAndBelow(row, shown.size()))
-        finish(true, shown.getReference(row).logicalPath);
+        finish(true, shown.getReference(row).key());
 }
 
 void ProjectImagePicker::returnKeyPressed(int)
@@ -222,18 +222,24 @@ void ProjectImagePicker::returnKeyPressed(int)
 }
 
 ProjectImageSlot::ProjectImageSlot(project_images::Source source,
-                                   const juce::String& currentLogicalPath,
+                                   const juce::String& currentValue,
                                    std::function<void(const juce::String&)> onImageChosen)
     : images(std::move(source)),
-      current(currentLogicalPath),
+      current(currentValue),
       onChosen(std::move(onImageChosen))
 {
     if (current.isNotEmpty() && images.list)
         for (const auto& entry : images.list())
-            if (entry.logicalPath == current)
+            if (entry.matches(current))
+            {
                 currentName = entry.displayName;
+                currentPath = entry.logicalPath;
+            }
+    if (currentPath.isEmpty() && ! current.startsWith("asset:"))
+        currentPath = current;
     if (currentName.isEmpty())
-        currentName = current.fromLastOccurrenceOf("/", false, false);
+        currentName = currentPath.isNotEmpty() ? currentPath.fromLastOccurrenceOf("/", false, false)
+                                               : current + " (not in this project)";
 
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
     setRepaintsOnMouseActivity(true);
@@ -264,7 +270,7 @@ void ProjectImageSlot::paint(juce::Graphics& g)
     g.drawText(currentName, text.removeFromTop(text.getHeight() / 2), juce::Justification::bottomLeft, true);
     g.setColour(juce::Colours::lightgrey);
     g.setFont(juce::FontOptions(12.0f));
-    auto details = formatOf(current);
+    auto details = formatOf(currentPath);
     if (thumbnail.isValid())
         details << "  " << thumbnail.getProperties()->getWithDefault("sourceWidth", thumbnail.getWidth()).toString()
                 << " x " << thumbnail.getProperties()->getWithDefault("sourceHeight", thumbnail.getHeight()).toString();

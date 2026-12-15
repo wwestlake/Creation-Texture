@@ -129,6 +129,8 @@ juce_add_gui_app(CreationTextureApp
 )
 
 creation_suite_add_shared_bin_copy(CreationTextureApp)
+# The suite VFS service is built with the app and staged beside it, so the app always starts the current service.
+creation_suite_use_vfs_service(CreationTextureApp)
 creation_suite_get_shared_bin_dir(CREATION_TEXTURE_SHARED_BIN_DIR)
 
 add_custom_command(TARGET CreationTextureApp POST_BUILD
@@ -145,6 +147,11 @@ target_sources(CreationTextureApp PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/MainComponent.h
+    Source/AssetReferences.cpp
+    Source/AssetReferences.h
+    Source/AppAgentTools.cpp
+    Source/TextureSetAssets.cpp
+    Source/TextureSetAssets.h
     Source/ProjectImages.cpp
     Source/ProjectImages.h
     Source/ProjectImagePicker.cpp
