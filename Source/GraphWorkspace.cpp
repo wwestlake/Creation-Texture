@@ -1,6 +1,7 @@
 #include "GraphWorkspace.h"
 #include "AssetReferences.h"
 
+#include <cmath>
 #include <TextureSet.h>
 #include <creation/assets/ProjectAssetService.h>
 #include <creation/assets/ProjectManifest.h>
@@ -1774,7 +1775,16 @@ public:
             Rendered r;
             r.name = name;
             bool encoded = false;
-            if (image->data)
+            // Data images are one-channel unless they carry real colour data (a normal map): those keep all channels.
+            bool oneChannel = image->data;
+            if (oneChannel)
+                for (size_t k = 0; k < static_cast<size_t>(image->width) * static_cast<size_t>(image->height); ++k)
+                    if (std::abs(image->rgba[k * 4 + 1] - image->rgba[k * 4]) > 1.0e-3f || std::abs(image->rgba[k * 4 + 2] - image->rgba[k * 4]) > 1.0e-3f)
+                    {
+                        oneChannel = false;
+                        break;
+                    }
+            if (oneChannel)
             {
                 std::vector<float> grey(static_cast<size_t>(image->width) * static_cast<size_t>(image->height));
                 for (size_t k = 0; k < grey.size(); ++k)
