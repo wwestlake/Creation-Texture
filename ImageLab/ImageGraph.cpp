@@ -768,6 +768,7 @@ Library::Library()
                 auto input = needInput(c, "image", error);
                 if (input == nullptr) return false;
                 auto image = blank(input->width, input->height, input->data);
+                image->multiChannel = input->multiChannel;
                 if (! ok(run(c, *input, *image), name.c_str(), error)) return false;
                 out["image"] = image;
                 return true;
@@ -819,6 +820,7 @@ Library::Library()
     definitions.push_back(sourceToDest("image.emboss", "Emboss", "Artistic", "Raised-relief grey from brightness changes.",
         { floatIn("strength", 4.0f) }, [](Context& c, const Image& in, Image& out) {
             out.data = true;
+            out.multiChannel = false;
             return c.routines.fx<std::int64_t (*)(const float*, float*, std::int64_t, std::int64_t, float)>("fx_emboss")(
                 in.rgba.data(), out.rgba.data(), in.width, in.height, c.number("strength", 4.0f));
         }));
@@ -905,6 +907,7 @@ Library::Library()
     definitions.push_back(sourceToDest("image.edges", "Edge Detect", "Edges",
         "Edge strength (Sobel) as grey.", { floatIn("strength", 1.0f) }, [](Context& c, const Image& in, Image& out) {
             out.data = true;
+            out.multiChannel = false;
             return c.routines.fx<std::int64_t (*)(const float*, float*, std::int64_t, std::int64_t, float)>("fx_edges")(
                 in.rgba.data(), out.rgba.data(), in.width, in.height, c.number("strength", 1.0f));
         }));
@@ -1177,6 +1180,7 @@ Library::Library()
         image->width = w;
         image->height = h;
         image->data = from.data;
+        image->multiChannel = from.multiChannel;
         image->rgba.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 0.0f);
         c.routines.an<std::int64_t (*)(const float*, std::int64_t, std::int64_t, float*, std::int64_t, std::int64_t)>("an_resample")(
             from.rgba.data(), from.width, from.height, image->rgba.data(), w, h);
@@ -1837,7 +1841,12 @@ Library::Library()
                     return false;
 
                 const int w = maps.width, h = maps.height;
-                if (wanted.normal) out["normal"] = rgbaImage(maps.normal, w, h, true);
+                if (wanted.normal)
+                {
+                    auto normal = rgbaImage(maps.normal, w, h, true);
+                    normal->multiChannel = true; // a vector map: stays RGB even where it is completely flat
+                    out["normal"] = normal;
+                }
                 if (c.wants("height")) out["height"] = grayImage(maps.heightMap, w, h);
                 if (c.wants("occlusion")) out["occlusion"] = grayImage(maps.occlusion, w, h);
                 if (c.wants("roughness")) out["roughness"] = grayImage(maps.roughness, w, h);
@@ -1846,6 +1855,7 @@ Library::Library()
                 if (c.wants("orm"))
                 {
                     auto orm = blank(w, h, true);
+                    orm->multiChannel = true; // occlusion / roughness / metallic packed in R / G / B
                     for (size_t i = 0; i < maps.occlusion.size(); ++i)
                     {
                         orm->rgba[i * 4] = maps.occlusion[i];
@@ -2764,6 +2774,29 @@ juce::Image toDisplayImage(const Image& image)
                                                                  juce::jlimit(0.0f, 1.0f, image.rgba[o + 2]), juce::jlimit(0.0f, 1.0f, image.rgba[o + 3])));
         }
     return out;
+}
+
+OutputEncoding outputEncodingOf(const Image& image)
+{
+    if (! image.data)
+        return OutputEncoding::colour;
+    return image.multiChannel ? OutputEncoding::vector : OutputEncoding::scalar;
+}
+
+bool encodeOutputPng(const Image& image, juce::MemoryBlock& png)
+{
+    if (image.width <= 0 || image.height <= 0)
+        return false;
+    if (outputEncodingOf(image) == OutputEncoding::scalar)
+    {
+        std::vector<float> grey(static_cast<size_t>(image.width) * static_cast<size_t>(image.height));
+        for (size_t k = 0; k < grey.size(); ++k)
+            grey[k] = image.rgba[k * 4];
+        return texture_set::encodeGray16Png(grey, image.width, image.height, png);
+    }
+    juce::MemoryOutputStream stream(png, false);
+    juce::PNGImageFormat format;
+    return format.writeImageToStream(toDisplayImage(image), stream);
 }
 
 ImagePtr fromDisplayImage(const juce::Image& source)
