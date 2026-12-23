@@ -35,6 +35,9 @@ struct Image
     // Data that is several channels at once - a normal map's vector, a packed ORM map - rather than one scalar. Set by the
     // node that makes it (never guessed from pixels), so even a perfectly flat normal map keeps all its channels.
     bool multiChannel = false;
+    // Which convention a tangent-space normal map is in: 0 unknown, 1 OpenGL (green up), 2 DirectX (green down). Set only by the node
+    // that makes the normal map (Surface Map), from its directX setting, so publishing can tag the asset normal:opengl|directx.
+    int normalConvention = 0;
 };
 using ImagePtr = std::shared_ptr<const Image>;
 
