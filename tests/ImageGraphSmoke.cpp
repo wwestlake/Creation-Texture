@@ -167,6 +167,63 @@ int main()
         expectPixel("Surface Map occlusion of a flat image", evaluator.evaluate(graph, surface->Id(), "occlusion", error), 5, 5, { 1.0f });
     }
 
+    // Output encoding follows what an image IS (its tags), never its pixels: a flat normal map stays RGB, a scalar map stays
+    // one 16-bit grey channel, colour is 8-bit RGB(A).
+    {
+        auto pngInfo = [](const juce::MemoryBlock& png, int& colourType, int& bitDepth) {
+            const auto* b = static_cast<const unsigned char*>(png.getData());
+            const bool signature = png.getSize() > 26 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G';
+            colourType = signature ? b[25] : -1; // IHDR: width, height (8 bytes), bit depth, colour type
+            bitDepth = signature ? b[24] : -1;
+            return signature;
+        };
+        auto expectEncoding = [&](const char* what, const image_graph::ImagePtr& image, image_graph::OutputEncoding want, int wantColourTypeA,
+                                  int wantColourTypeB, int wantDepth) {
+            if (image == nullptr) { std::cerr << "FAIL " << what << ": no image\n"; ++failures; return; }
+            juce::MemoryBlock png;
+            int type = -1, depth = -1;
+            const bool good = image_graph::outputEncodingOf(*image) == want && image_graph::encodeOutputPng(*image, png)
+                              && pngInfo(png, type, depth) && (type == wantColourTypeA || type == wantColourTypeB) && depth == wantDepth;
+            if (! good) { std::cerr << "FAIL " << what << ": colour type " << type << " depth " << depth << "\n"; ++failures; }
+            else std::cout << "ok   " << what << "\n";
+        };
+        using E = image_graph::OutputEncoding;
+
+        auto* flat = add("image.create");
+        set(flat, "width", std::int64_t { 16 });
+        set(flat, "height", std::int64_t { 16 });
+        auto* flatSurface = add("image.surfacemap");
+        connect(graph, flat, "image", flatSurface, "image");
+        auto flatNormal = evaluator.evaluate(graph, flatSurface->Id(), "normal", error);
+        expectEncoding("Output: a completely flat normal map stays RGB", flatNormal, E::vector, 2, 6, 8);
+        expectPixel("Output: flat normal map keeps its full vector (0.5, 0.5, 1)", flatNormal, 3, 3, { 0.5f, 0.5f, 1.0f });
+        // A normal map that passes through another node (Blur) is still a normal map.
+        auto* blurred = add("image.blur");
+        if (blurred != nullptr)
+        {
+            connect(graph, flatSurface, "normal", blurred, "image");
+            expectEncoding("Output: a flat normal map through Blur stays RGB", evaluator.evaluate(graph, blurred->Id(), "image", error), E::vector, 2, 6, 8);
+        }
+
+        // A non-flat normal map: a gradient height field.
+        auto* ramp = add("image.gradient");
+        auto* rampSize = add("image.create");
+        set(rampSize, "width", std::int64_t { 16 });
+        set(rampSize, "height", std::int64_t { 16 });
+        connect(graph, rampSize, "image", ramp, "image");
+        auto* rampSurface = add("image.surfacemap");
+        connect(graph, ramp, "image", rampSurface, "image");
+        expectEncoding("Output: a non-flat normal map is RGB", evaluator.evaluate(graph, rampSurface->Id(), "normal", error), E::vector, 2, 6, 8);
+
+        // Scalar maps: single 16-bit grey, flat or not.
+        expectEncoding("Output: a flat height map is 16-bit grey", evaluator.evaluate(graph, flatSurface->Id(), "height", error), E::scalar, 0, 0, 16);
+        expectEncoding("Output: a varied height map is 16-bit grey", evaluator.evaluate(graph, rampSurface->Id(), "height", error), E::scalar, 0, 0, 16);
+        expectEncoding("Output: roughness is 16-bit grey", evaluator.evaluate(graph, rampSurface->Id(), "roughness", error), E::scalar, 0, 0, 16);
+        // Packed data (ORM) keeps its channels; colour stays 8-bit RGB(A).
+        expectEncoding("Output: a packed ORM map is RGB", evaluator.evaluate(graph, flatSurface->Id(), "orm", error), E::vector, 2, 6, 8);
+        expectEncoding("Output: a colour image is 8-bit RGB(A)", evaluator.evaluate(graph, flat->Id(), "image", error), E::colour, 2, 6, 8);
+    }
+
     // Effects (image_fx.frust), each against hand-worked values. A helper builds Create Image -> effect.
     {
         auto source = [&](int w, int h, float r, float g, float b) {

@@ -32,6 +32,9 @@ struct Image
     int height = 0;
     std::vector<float> rgba; // linear light, straight alpha
     bool data = false;       // values are data (normal, height, roughness...), not colour: shown without sRGB
+    // Data that is several channels at once - a normal map's vector, a packed ORM map - rather than one scalar. Set by the
+    // node that makes it (never guessed from pixels), so even a perfectly flat normal map keeps all its channels.
+    bool multiChannel = false;
 };
 using ImagePtr = std::shared_ptr<const Image>;
 
@@ -245,5 +248,13 @@ private:
 
 // Display helpers.
 juce::Image toDisplayImage(const Image& image); // linear -> sRGB juce::Image
+
+// How an image is stored when it is rendered to a project image, decided by what the image IS (its tags), never by its pixels:
+//   colour  - 8-bit RGBA PNG, sRGB.
+//   vector  - data with several channels (a normal map, a packed ORM map): 8-bit RGBA PNG keeping every channel, even if flat.
+//   scalar  - single-channel data (height, roughness, occlusion...): 16-bit grey PNG.
+enum class OutputEncoding { colour, vector, scalar };
+OutputEncoding outputEncodingOf(const Image& image);
+bool encodeOutputPng(const Image& image, juce::MemoryBlock& png);
 ImagePtr fromDisplayImage(const juce::Image& image);
 }
