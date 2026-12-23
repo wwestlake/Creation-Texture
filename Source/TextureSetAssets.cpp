@@ -50,8 +50,15 @@ bool publishMaps(creation::assets::ProjectSession& session, const texture_set::P
         options.sourceApp = "Djehuti Texture";
         options.sourceTool = "Surface Map";
         options.description = "The " + roleTitle(role) + " map of texture set " + setName + " (colour space "
-                              + entry->getProperty("colourSpace").toString() + ").";
+                              + (entry->hasProperty("colorSpace") ? entry->getProperty("colorSpace") : entry->getProperty("colourSpace")).toString() + ").";
         options.tags = { "texture-set-map", "texture-set:" + setName, "role:" + role };
+        // The normal-map convention travels with the asset (docs/NORMAL_MAP_CONVENTION.md in Creation-Engine): a material that samples
+        // this map is corrected automatically when it is tagged normal:directx.
+        {
+            const auto space = (entry->hasProperty("colorSpace") ? entry->getProperty("colorSpace") : entry->getProperty("colourSpace")).toString();
+            if (role == "normal" && space.endsWith("-directx")) options.tags.add("normal:directx");
+            else if (role == "normal" && space.endsWith("-opengl")) options.tags.add("normal:opengl");
+        }
 
         creation::assets::AssetDescriptor saved;
         if (! creation::assets::ProjectAssetService::saveGeneratedAsset(session, file->bytes, options, saved, error))
