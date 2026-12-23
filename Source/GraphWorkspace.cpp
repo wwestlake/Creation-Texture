@@ -1723,6 +1723,7 @@ public:
     {
         juce::String name;
         juce::MemoryBlock png;
+        juce::String normalTag; // normal:opengl or normal:directx for a Surface Map normal output, else empty
     };
 
     RenderJob(const image_graph::Library& lib, std::string text, std::vector<std::pair<ns::NodeId, juce::String>> targets,
@@ -1774,6 +1775,7 @@ public:
             }
             Rendered r;
             r.name = name;
+            r.normalTag = image->normalConvention == 2 ? "normal:directx" : image->normalConvention == 1 ? "normal:opengl" : "";
             // How it is stored follows the image's own tags (colour / vector data / scalar data), never its pixels.
             const bool encoded = image_graph::encodeOutputPng(*image, r.png);
             if (! encoded)
@@ -1856,6 +1858,8 @@ void GraphWorkspace::renderOutputs(RenderDone whenDone)
             options.sourceTool = "Image Graph";
             options.description = "Rendered from image graph " + (graphName.isNotEmpty() ? graphName : juce::String("(unsaved)")) + ".";
             options.tags = { "image-graph" };
+            if (r.normalTag.isNotEmpty())
+                options.tags.add(r.normalTag); // the Engine corrects a DirectX map only when it is told which convention it is
             options.dependencies = dependencies;
             options.derivationKind = dependencies.isEmpty() ? creation::assets::AssetDerivationKind::root
                                                             : creation::assets::AssetDerivationKind::referential;

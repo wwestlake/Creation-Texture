@@ -197,6 +197,14 @@ int main()
         auto flatNormal = evaluator.evaluate(graph, flatSurface->Id(), "normal", error);
         expectEncoding("Output: a completely flat normal map stays RGB", flatNormal, E::vector, 2, 6, 8);
         expectPixel("Output: flat normal map keeps its full vector (0.5, 0.5, 1)", flatNormal, 3, 3, { 0.5f, 0.5f, 1.0f });
+        // The convention travels with the normal map so publishing can tag the asset (normal:opengl / normal:directx).
+        if (flatNormal != nullptr && flatNormal->normalConvention != 1) { std::cerr << "FAIL a default Surface Map normal is not marked OpenGL\n"; ++failures; }
+        else std::cout << "ok   Output: a default Surface Map normal is marked OpenGL\n";
+        set(flatSurface, "directX", true);
+        auto flatDirectX = evaluator.evaluate(graph, flatSurface->Id(), "normal", error);
+        if (flatDirectX == nullptr || flatDirectX->normalConvention != 2) { std::cerr << "FAIL a directX Surface Map normal is not marked DirectX\n"; ++failures; }
+        else std::cout << "ok   Output: a directX Surface Map normal is marked DirectX\n";
+        set(flatSurface, "directX", false);
         // A normal map that passes through another node (Blur) is still a normal map.
         auto* blurred = add("image.blur");
         if (blurred != nullptr)

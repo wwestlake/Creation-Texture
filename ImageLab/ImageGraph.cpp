@@ -1845,6 +1845,7 @@ Library::Library()
                 {
                     auto normal = rgbaImage(maps.normal, w, h, true);
                     normal->multiChannel = true; // a vector map: stays RGB even where it is completely flat
+                    normal->normalConvention = s.directX ? 2 : 1;
                     out["normal"] = normal;
                 }
                 if (c.wants("height")) out["height"] = grayImage(maps.heightMap, w, h);
