@@ -77,6 +77,7 @@ MainComponent::MainComponent()
     graphDock->registerPanel("GraphMaterialPreview", "3D Preview", std::make_unique<NonOwningPanelHost>(graphEditor.getMaterialPreview()), Zone::Right);
     graphDock->registerPanel("GraphProperties", "Properties", shared(WorkArea::graph, graphEditor.getPropertiesPanel()), Zone::Right);
     graphDock->registerPanel("GraphEngineer", "Virtual Engineer", shared(WorkArea::graph, engineerChat), Zone::Right);
+    graphDock->registerPanel("GraphAssistants", "AI Assistants", shared(WorkArea::graph, assistants.host()), Zone::Right);
     graphDock->registerPanel("GraphCards", "Cards", shared(WorkArea::graph, cardsPanel), Zone::Right);
     graphDock->activatePanel("GraphPreview");
     graphDock->activatePanel("GraphNodes");
@@ -93,6 +94,7 @@ MainComponent::MainComponent()
     drawDock->registerPanel("DrawCanvas", "Canvas", std::make_unique<NonOwningPanelHost>(graphEditor.getDrawCanvas()), Zone::Right);
     drawDock->registerPanel("DrawProperties", "Properties", shared(WorkArea::draw, graphEditor.getPropertiesPanel()), Zone::Right);
     drawDock->registerPanel("DrawEngineer", "Virtual Engineer", shared(WorkArea::draw, engineerChat), Zone::Right);
+    drawDock->registerPanel("DrawAssistants", "AI Assistants", shared(WorkArea::draw, assistants.host()), Zone::Right);
     drawDock->registerPanel("DrawCards", "Cards", shared(WorkArea::draw, cardsPanel), Zone::Right);
     drawDock->activatePanel("DrawScript");
     drawDock->activatePanel("DrawCanvas");
@@ -344,6 +346,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int, const juce::String& menuName
     else if (menuName == "Help")
     {
         menu.addItem(31, "About Djehuti Texture");
+        menu.addItem(97, "Connect to LagDaemon...");
     }
     return menu;
 }
@@ -372,6 +375,9 @@ void MainComponent::menuItemSelected(int menuItemID, int)
         case 81: dock.activatePanel("GraphMaterialPreview"); break;
         case 82: dock.activatePanel("GraphTypes"); break;
         case 96: dock.activatePanel("DrawTypes"); break;
+        case 97:
+            creation::agent::LagDaemonConnect::connect([this](const juce::String& state) { headerBar.setStatusText(state); });
+            break;
         case 72: graphEditor.saveGraph(); break;
         case 73: graphEditor.saveGraphAs(); break;
         case 74: graphEditor.saveOutputAsImage(); break;

@@ -12,6 +12,7 @@
 #include <creation/agent/AgentApi.h>
 #include <creation/agent/CardsPanel.h>
 #include <creation/agent/EngineerChat.h>
+#include <creation/agent/SuiteAssistantConversation.h>
 
 class MainComponent final : public juce::Component, public juce::DragAndDropContainer,
                             public juce::MenuBarModel
@@ -94,6 +95,8 @@ private:
     creation::agent::VirtualEngineer engineer { creation::assets::SuiteAppDomain::texture };
     creation::agent::AgentApi agentApi { engineer };
     creation::agent::EngineerChat engineerChat { engineer };
+    // Every connected AI assistant (BYOK, local, remote through the MCP gateway) in its own panel.
+    creation::agent::SuiteAssistantConversation assistants { engineer, agentApi };
     creation::agent::CardsPanel cardsPanel { engineer };
     void projectChangedForEngineer();
 
